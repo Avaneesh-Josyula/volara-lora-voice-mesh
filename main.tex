@@ -1,0 +1,96 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{geometry}
+\geometry{margin=1in}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{tikz}
+\usepackage{caption}
+\usetikzlibrary{shapes.geometric, arrows, positioning}
+
+% Colors and Section Formatting
+\definecolor{primary}{RGB}{0, 76, 153}
+\titleformat{\section}{\large\bfseries\color{primary}}{\thesection}{1em}{}
+\titleformat{\subsection}{\normalsize\bfseries\color{primary!80!black}}{\thesubsection}{1em}{}
+\setlist{nosep} % Reduce spacing in lists
+
+% TikZ Styles for Flowchart
+\tikzstyle{block} = [rectangle, draw=primary, fill=primary!5, text width=2.8cm, text centered, rounded corners, minimum height=1.2cm, font=\footnotesize\bfseries]
+\tikzstyle{line} = [draw, -latex, thick, color=primary]
+
+\begin{document}
+
+\begin{center}
+    \Large\bfseries\textcolor{primary}{Project Idea: Feasibility of an Off-Grid Sub-GHz LoRa Voice Mesh} \\
+    \vspace{0.2cm}
+    \normalsize Josyula G S Avaneesh \quad | \quad EE25BTECH11030 \quad | \quad \today
+\end{center}
+\vspace{0.2cm}
+
+\section*{1. Project Goal}
+The objective is to design, prototype, and test a standalone, hardware-based voice communication node capable of off-grid operation. By operating on the unlicensed 865~MHz ISM band, the goal is to achieve multi-kilometer voice transmission without cellular networks, keeping the per-node cost under 2,000 INR to ensure replicability.
+
+\section*{2. Technical Approach}
+LoRa modulation is designed for low-throughput telemetry, making voice streaming a major challenge. To assess feasibility, the system utilizes commercially available hardware modules driven by highly optimized, concurrent software.
+
+\subsection*{2.1. Hardware Architecture}
+\begin{itemize}[leftmargin=0.5cm]
+    \item \textbf{Microcontroller (ESP32 WROOM-32):} Provides a 240~MHz dual-core architecture to handle audio DSP processing and radio management concurrently.
+    \item \textbf{RF Transceiver (SX1262 at 865 MHz):} Sub-GHz frequencies feature longer wavelengths ($\approx$34 cm) that bend around trees and penetrate structures far better than 2.4~GHz bands. We strictly utilize 865--867~MHz as it is the legal, license-free ISM band in India.
+    \item \textbf{Digital Audio Pipeline (I2S):} Analog wires act as antennas, picking up severe RF noise from the LoRa transmitter. To prevent this, an INMP441 I2S microphone converts sound to digital 1s and 0s instantly at the source. This clean digital data is dumped directly into RAM via DMA, bypassing the CPU.
+\end{itemize}
+
+\subsection*{2.2. Software \& DSP Strategy}
+\begin{itemize}[leftmargin=0.5cm]
+    \item \textbf{Concurrent Architecture (FreeRTOS):} Standard sequential code would freeze the microphone while transmitting. Hence, utilizing a concurrent architecture to run independent tasks in overlapping time periods. Core 0 handles real-time Codec 2 audio compression, while Core 1 manages mesh routing. Thread-safe queues pass data between cores to prevent blocking.
+    \item \textbf{Codec 2 Speech Compression:} The system integrates the Codec 2 vocoder to mathematically model the human vocal tract, crushing 8,000~Hz sampled speech down to a tiny 700 bits per second.
+    \item \textbf{Mesh Routing (Localized Flood MANET):} Unlike point-to-point radios, every node acts as a repeater. If Node A transmits to Node C, an intermediate Node B intercepts and automatically rebroadcasts it. A Time-to-Live (TTL) counter drops by 1 per hop to prevent infinite echoing.
+    \item \textbf{Continuous Speech \& Duty Cycle:} The Indian 865~MHz band enforces a strict 1\% transmission duty cycle (1s on, 99s off) per channel. To maintain a continuous voice stream, \textit{Time Compression} and \textit{Channel Hopping} is utilized. 1.0 second of human speech compresses to 700 bits, which the radio blasts in just 63~ms. The radio then hops to a new sub-channel for the next 63~ms burst. The receiving node's jitter buffer catches these rapid bursts and plays them back as a seamless 1-second audio wave.
+\end{itemize}
+
+\section*{3. System Data Flow}
+The diagram below maps the concurrent digital pipeline across the ESP32 cores.
+%\vspace{0.3cm}
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=1.5cm and 1cm]
+    % TX Path
+    \node [block] (mic) {INMP441 Mic \\ (Audio In)};
+    \node [block, right=of mic] (dsp_tx) {ESP32 Core 0 \\ (Codec 2 Encode)};
+    \node [block, right=of dsp_tx] (mesh_tx) {ESP32 Core 1 \\ (Mesh/Packetize)};
+    \node [block, right=of mesh_tx] (rf_tx) {SX1262 TX \\ (LoRa Transmit)};
+
+    % RX Path
+    \node [block, below=1.2cm of rf_tx] (rf_rx) {SX1262 RX \\ (LoRa Receive)};
+    \node [block, left=of rf_rx] (mesh_rx) {ESP32 Core 1 \\ (Jitter Buffer)};
+    \node [block, left=of mesh_rx] (dsp_rx) {ESP32 Core 0 \\ (Codec 2 Decode)};
+    \node [block, left=of dsp_rx] (speaker) {MAX98357A Amp \\ (Audio Out)};
+
+    % Lines
+    \path [line] (mic) -- node[above, font=\scriptsize] {I2S} (dsp_tx);
+    \path [line] (mic) -- node[below, font=\scriptsize] {DMA} (dsp_tx);
+    \path [line] (dsp_tx) -- node[above, font=\scriptsize] {Queue} (mesh_tx);
+    \path [line] (mesh_tx) -- node[above, font=\scriptsize] {SPI} (rf_tx);
+    
+    \path [line, dashed] (rf_tx) -- node[right, font=\scriptsize] {865 MHz} (rf_rx);
+    
+    \path [line] (rf_rx) -- node[above, font=\scriptsize] {SPI} (mesh_rx);
+    \path [line] (mesh_rx) -- node[above, font=\scriptsize] {Queue} (dsp_rx);
+    \path [line] (dsp_rx) -- node[above, font=\scriptsize] {I2S} (speaker);
+\end{tikzpicture}
+\end{figure}
+%\vspace{-0.5cm}
+
+\section*{4. Expected Deliverables}
+\begin{itemize}[leftmargin=0.5cm]
+    \item \textbf{Hardware Prototypes:} A minimum of two fully functional ESP32/SX1262 standalone communicator nodes featuring commercial SMA dipole antennas.
+    \item \textbf{Firmware Repository:} A fully documented C++/FreeRTOS codebase featuring the I2S audio pipeline, Codec 2 integration, and custom MANET mesh routing.
+    \item \textbf{Performance Report:} An empirical data outlining the Packet Delivery Rate (PDR) and audio intelligibility tested over distances of 500m, 1km, and 2+km will be submitted.
+\end{itemize}
+
+\end{document}
